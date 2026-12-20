@@ -270,6 +270,8 @@ struct HotkeyView: View {
             SGroupBox {
                 SItem(label: "Save Current Frame") { KeyboardShortcuts.Recorder("", name: .saveFrame) }
                 SDivider()
+                SItem(label: "HDR Screenshot (full screen)") { KeyboardShortcuts.Recorder("", name: .hdrScreenshot) }
+                SDivider()
                 SItem(label: "Toggle Screen Magnifier") {KeyboardShortcuts.Recorder("", name: .screenMagnifier) }
             }
         }
@@ -329,6 +331,7 @@ extension KeyboardShortcuts.Name {
     static let startWithArea = Self("startWithArea")
     static let screenMagnifier = Self("screenMagnifier")
     static let saveFrame = Self("saveFrame")
+    static let hdrScreenshot = Self("hdrScreenshot")
     static let pauseResume = Self("pauseResume")
     static let stop = Self("stop")
     static let showPanel = Self("showPanel")
