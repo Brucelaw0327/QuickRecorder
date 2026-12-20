@@ -5,8 +5,8 @@
 //  HDR screenshot pipeline (fork addition by Brucelaw0327):
 //    ScreenCaptureKit hdrImage -> PQ16 TIFF -> HDR2gainmapCLI -> ISO 21496-1 gain map HEIC
 //
-//  ScreenCaptureKit's SCScreenshotManager is macOS 14+; the HDR variant (hdrImage)
-//  requires the display to actually be showing HDR content at capture time.
+//  SCScreenshotManager.captureScreenshot (with hdrImage) requires macOS 26.0+.
+//  The display must actually be showing HDR content at capture time.
 //
 
 import Foundation
@@ -18,7 +18,7 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 enum HDRShotError: LocalizedError {
-    case needsMacOS14
+    case needsMacOS26
     case noDisplay
     case noHDRFrame
     case cliMissing
@@ -26,7 +26,7 @@ enum HDRShotError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .needsMacOS14: return "HDR screenshot requires macOS 14 or later".local
+        case .needsMacOS26: return "HDR screenshot requires macOS 26 or later".local
         case .noDisplay:    return "No display found".local
         case .noHDRFrame:   return "No HDR frame — play HDR content on screen first".local
         case .cliMissing:   return "HDR2gainmapCLI not found in app bundle".local
@@ -41,8 +41,8 @@ final class HDRScreenshot {
 
     /// Called from a keyboard shortcut / menu action. Runs capture on a background task.
     func capture() {
-        guard #available(macOS 14.0, *) else {
-            Self.alert(HDRShotError.needsMacOS14.localizedDescription)
+        guard #available(macOS 26.0, *) else {
+            Self.alert(HDRShotError.needsMacOS26.localizedDescription)
             return
         }
         Task.detached {
@@ -67,7 +67,7 @@ final class HDRScreenshot {
         a.runModal()
     }
 
-    @available(macOS 14.0, *)
+    @available(macOS 26.0, *)
     private func captureHDR() async throws -> URL {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else { throw HDRShotError.noDisplay }
