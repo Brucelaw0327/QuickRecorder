@@ -272,6 +272,8 @@ struct HotkeyView: View {
                 SDivider()
                 SItem(label: "HDR Screenshot (full screen)") { KeyboardShortcuts.Recorder("", name: .hdrScreenshot) }
                 SDivider()
+                SItem(label: "HDR Screenshot (select area)") { KeyboardShortcuts.Recorder("", name: .hdrScreenshotArea) }
+                SDivider()
                 SItem(label: "Toggle Screen Magnifier") {KeyboardShortcuts.Recorder("", name: .screenMagnifier) }
             }
         }
@@ -332,6 +334,7 @@ extension KeyboardShortcuts.Name {
     static let screenMagnifier = Self("screenMagnifier")
     static let saveFrame = Self("saveFrame")
     static let hdrScreenshot = Self("hdrScreenshot")
+    static let hdrScreenshotArea = Self("hdrScreenshotArea")
     static let pauseResume = Self("pauseResume")
     static let stop = Self("stop")
     static let showPanel = Self("showPanel")

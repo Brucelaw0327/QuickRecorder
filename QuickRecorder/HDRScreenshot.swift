@@ -8,6 +8,11 @@
 //  SCScreenshotManager.captureScreenshot (with hdrImage) requires macOS 26.0+.
 //  The display must actually be showing HDR content at capture time.
 //
+//  Two modes:
+//    .fullScreen  - capture the first display directly (original behaviour)
+//    .area        - show QuickRecorder's area selector, crop the HDR frame to the
+//                   chosen rect, then run the same gain-map pipeline
+//
 
 import Foundation
 import AppKit
@@ -15,12 +20,14 @@ import CoreGraphics
 import CoreImage
 import ImageIO
 import ScreenCaptureKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 enum HDRShotError: LocalizedError {
     case needsMacOS26
     case noDisplay
     case noHDRFrame
+    case noArea
     case cliMissing
     case conversionFailed(String)
 
@@ -29,9 +36,37 @@ enum HDRShotError: LocalizedError {
         case .needsMacOS26: return "HDR screenshot requires macOS 26 or later".local
         case .noDisplay:    return "No display found".local
         case .noHDRFrame:   return "No HDR frame — play HDR content on screen first".local
+        case .noArea:       return "No area selected".local
         case .cliMissing:   return "HDR2gainmapCLI not found in app bundle".local
         case .conversionFailed(let s): return "HDR conversion failed: \(s)".local
         }
+    }
+}
+
+// Key-capable panel so Return/Esc reach SwiftUI's keyboard shortcuts.
+private class HDRPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+// Small confirmation panel shown above the area-selection overlay.
+@available(macOS 26.0, *)
+struct HDRAreaPanel: View {
+    var onCapture: () -> Void
+    var onCancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("HDR Screenshot — Drag to select area".local)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Button("Cancel".local) { onCancel() }
+                .keyboardShortcut(.cancelAction)
+            Button("Capture".local) { onCapture() }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(14)
+        .frame(width: 430)
     }
 }
 
@@ -39,7 +74,7 @@ final class HDRScreenshot {
     static let shared = HDRScreenshot()
     private init() {}
 
-    /// Called from a keyboard shortcut / menu action. Runs capture on a background task.
+    /// Full-screen HDR screenshot, invoked directly from a hotkey.
     func capture() {
         guard #available(macOS 26.0, *) else {
             Self.alert(HDRShotError.needsMacOS26.localizedDescription)
@@ -47,15 +82,84 @@ final class HDRScreenshot {
         }
         Task.detached {
             do {
-                let url = try await self.captureHDR()
-                await MainActor.run {
-                    SCContext.showPreview(path: url.path)
-                }
+                let url = try await self.captureHDR(area: nil, display: nil)
+                await MainActor.run { SCContext.showPreview(path: url.path) }
             } catch {
-                await MainActor.run {
-                    Self.alert(error.localizedDescription)
-                }
+                await MainActor.run { Self.alert(error.localizedDescription) }
             }
+        }
+    }
+
+    /// Area HDR screenshot: show the selector, then crop the HDR frame to the chosen rect.
+    func captureArea() {
+        guard #available(macOS 26.0, *) else {
+            Self.alert(HDRShotError.needsMacOS26.localizedDescription)
+            return
+        }
+        DispatchQueue.main.async { self.presentAreaSelector() }
+    }
+
+    @available(macOS 26.0, *)
+    private func presentAreaSelector() {
+        guard let scDisplay = SCContext.getSCDisplayWithMouse(),
+              let screen = scDisplay.nsScreen else {
+            Self.alert(HDRShotError.noDisplay.localizedDescription)
+            return
+        }
+
+        let overlay = ScreenshotWindow(
+            contentRect: screen.frame,
+            backing: .buffered, defer: false,
+            size: NSSize(width: 600, height: 450), force: false
+        )
+        overlay.title = "HDR Area Shot".local
+        overlay.orderFrontRegardless()
+
+        let panelW: CGFloat = 430
+        let panelH: CGFloat = 56
+        let panelRect = NSRect(
+            x: (screen.frame.width - panelW) / 2 + screen.frame.minX,
+            y: screen.visibleFrame.minY + 80,
+            width: panelW, height: panelH
+        )
+        let panel = HDRPanel(contentRect: panelRect, styleMask: [.fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "HDR Area Shot".local
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces]
+        panel.level = .screenSaver
+        panel.contentView = NSHostingView(rootView: HDRAreaPanel(
+            onCapture: { [weak self] in
+                guard let area = SCContext.screenArea else { return }
+                Self.dismiss(overlay: overlay, panel: panel)
+                guard let self = self else { return }
+                Task.detached {
+                    do {
+                        let url = try await self.captureHDR(area: area, display: scDisplay)
+                        await MainActor.run { SCContext.showPreview(path: url.path) }
+                    } catch {
+                        await MainActor.run { Self.alert(error.localizedDescription) }
+                    }
+                }
+            },
+            onCancel: {
+                Self.dismiss(overlay: overlay, panel: panel)
+            }
+        ))
+        panel.orderFront(self)
+        panel.makeKey()
+    }
+
+    private static func dismiss(overlay: NSWindow?, panel: NSWindow?) {
+        overlay?.close()
+        panel?.close()
+        AppDelegate.shared.stopGlobalMouseMonitor()
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
         }
     }
 
@@ -68,10 +172,17 @@ final class HDRScreenshot {
     }
 
     @available(macOS 26.0, *)
-    private func captureHDR() async throws -> URL {
+    private func captureHDR(area: NSRect?, display: SCDisplay?) async throws -> URL {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first else { throw HDRShotError.noDisplay }
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let targetDisplay: SCDisplay
+        if let display = display {
+            targetDisplay = display
+        } else if let first = content.displays.first {
+            targetDisplay = first
+        } else {
+            throw HDRShotError.noDisplay
+        }
+        let filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
 
         let cfg = SCScreenshotConfiguration()
         let heicType = UTTypeReference("public.heic")!   // strong ref: contentType is unowned
@@ -99,14 +210,31 @@ final class HDRScreenshot {
         let tiffURL = tmp.appendingPathComponent("frame-pq16.tiff")
         let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ)!
         let ci = CIImage(cgImage: hdr)
-        try CIContext().writeTIFFRepresentation(of: ci, to: tiffURL, format: .RGBA16, colorSpace: pq)
+        let image: CIImage
+        if let area = area {
+            guard area.width > 1, area.height > 1 else { throw HDRShotError.noArea }
+            // area is in screen-local points (bottom-left origin); hdrImage is in pixels.
+            let scale = CGFloat(hdr.width) / targetDisplay.frame.width
+            let crop = CGRect(
+                x: area.origin.x * scale,
+                y: area.origin.y * scale,
+                width: area.width * scale,
+                height: area.height * scale
+            ).integral
+            NSLog("[HDRShot] crop area=%@ scale=%f -> %@", NSStringFromRect(area), scale, NSStringFromRect(crop))
+            image = ci.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.origin.x, y: -crop.origin.y))
+        } else {
+            image = ci
+        }
+        try CIContext().writeTIFFRepresentation(of: image, to: tiffURL, format: .RGBA16, colorSpace: pq)
 
         // Output path: same save directory as recordings
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let dir = UserDefaults.standard.string(forKey: "saveDirectory") ?? (NSHomeDirectory() + "/Desktop")
+        let stamp = fmt.string(from: Date())
         let outURL = URL(fileURLWithPath: dir)
-            .appendingPathComponent("HDRShot at \(fmt.string(from: Date())).heic")
+            .appendingPathComponent(area == nil ? "HDRShot at \(stamp).heic" : "HDRShot Area at \(stamp).heic")
 
         // Locate bundled CLI
         guard let cli = Bundle.main.url(forResource: "HDR2gainmapCLI", withExtension: nil),

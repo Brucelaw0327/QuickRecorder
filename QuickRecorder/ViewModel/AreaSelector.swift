@@ -504,6 +504,8 @@ class ScreenshotOverlayView: NSView {
 }
 
 class ScreenshotWindow: NSPanel {
+    // Optional hook used by the HDR area screenshot flow so its own panel closes on Esc too.
+    var onEscape: (() -> Void)?
     
     init(contentRect: NSRect, backing bufferingType: NSWindow.BackingStoreType, defer flag: Bool, size: NSSize, force: Bool = false) {
         let overlayView = ScreenshotOverlayView(frame: contentRect, size:size, force: force)
@@ -527,12 +529,13 @@ class ScreenshotWindow: NSPanel {
     func myKeyDownEvent(event: NSEvent) -> NSEvent? {
         if event.keyCode == 53 && !event.isARepeat {
             self.close()
-            for w in NSApp.windows.filter({ $0.title == "Start Recording".local }) { w.close() }
+            for w in NSApp.windows.filter({ $0.title == "Start Recording".local || $0.title == "HDR Area Shot".local }) { w.close() }
             AppDelegate.shared.stopGlobalMouseMonitor()
             if let monitor = keyMonitor {
                 NSEvent.removeMonitor(monitor)
                 keyMonitor = nil
             }
+            onEscape?()
             return nil
         }
         return event
