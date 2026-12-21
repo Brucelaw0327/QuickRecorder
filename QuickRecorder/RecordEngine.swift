@@ -151,9 +151,13 @@ extension AppDelegate {
                 // TODO change here. https://developer.apple.com/videos/play/wwdc2024/10088/?time=191
                 // For canonical display, it means you are capturing HDR content that is optimized for sharing with other HDR devices.
                 // hdrLocalDisplay or hdrCanonicalDisplay
-
-
-                conf = SCStreamConfiguration(preset: .captureHDRStreamLocalDisplay)
+                //
+                // Use the canonical-display preset for HDR *recording*: it produces a PQ10/HLG
+                // stream that AVAssetWriter's HEVC Main10 encoder accepts, and it does not
+                // require the local display to be in an active HDR mode. The local-display
+                // preset is meant for SCScreenshotManager stills and fails startCapture()
+                // with "The stream is nil" on machines without an Apple HDR pipeline.
+                conf = SCStreamConfiguration(preset: .captureHDRStreamCanonicalDisplay)
             } else { conf = SCStreamConfiguration() }
         } else { conf = SCStreamConfiguration() }
 #else
