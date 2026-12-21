@@ -294,7 +294,16 @@ extension AppDelegate {
             }
             try await SCContext.stream.startCapture()
         } catch {
-            assertionFailure("capture failed".local)
+            // A Debug build turns assertionFailure into a fatalError, which made an
+            // unsupported HDR stream configuration quit the whole app. Keep the app
+            // alive and surface the actual SCK error instead.
+            let detail = String(describing: error)
+            NSLog("[QuickRecorder] capture failed: %@", detail)
+            DispatchQueue.main.async {
+                _ = createAlert(title: "Recording failed".local,
+                                message: detail,
+                                button1: "OK".local).runModal()
+            }
             return
         }
         if !audioOnly { registerGlobalMouseMonitor() }
