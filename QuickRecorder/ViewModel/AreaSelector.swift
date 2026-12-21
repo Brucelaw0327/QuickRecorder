@@ -538,6 +538,9 @@ class ScreenshotWindow: NSPanel {
     var onSelectionComplete: ((NSRect) -> Void)? {
         didSet { (contentView as? ScreenshotOverlayView)?.onSelectionComplete = onSelectionComplete }
     }
+
+    // Allow the overlay to take keyboard focus so Esc reaches the local monitor.
+    override var canBecomeKey: Bool { true }
     
     init(contentRect: NSRect, backing bufferingType: NSWindow.BackingStoreType, defer flag: Bool, size: NSSize, force: Bool = false, startEmpty: Bool = false) {
         let overlayView = ScreenshotOverlayView(frame: contentRect, size:size, force: force, startEmpty: startEmpty)

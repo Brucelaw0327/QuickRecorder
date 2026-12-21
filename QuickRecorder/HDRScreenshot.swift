@@ -70,9 +70,14 @@ final class HDRScreenshot {
             Self.alert(HDRShotError.needsMacOS26.localizedDescription)
             return
         }
-        DispatchQueue.main.async { self.presentAreaSelector() }
+        DispatchQueue.main.async {
+            // Activate so Esc reaches the local key monitor. A global monitor would
+            // need Accessibility permission, which this app does not request.
+            NSApp.activate(ignoringOtherApps: true)
+            self.presentAreaSelector()
+        }
     }
-
+    
     @available(macOS 26.0, *)
     private func presentAreaSelector() {
         guard let scDisplay = SCContext.getSCDisplayWithMouse(),
@@ -102,8 +107,9 @@ final class HDRScreenshot {
             }
         }
         overlay.orderFrontRegardless()
+        overlay.makeKey()
     }
-
+    
     private static func cleanup(overlay: NSWindow?) {
         overlay?.close()
         AppDelegate.shared.stopGlobalMouseMonitor()
