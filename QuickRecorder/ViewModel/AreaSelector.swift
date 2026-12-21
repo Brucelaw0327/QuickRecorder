@@ -260,6 +260,8 @@ class ScreenshotOverlayView: NSView {
     var maxFrame: NSRect?
     var size: NSSize
     var force: Bool
+    var startEmpty: Bool
+    var onSelectionComplete: ((NSRect) -> Void)?
 
     let controlPointSize: CGFloat = 10.0
     let controlPointColor: NSColor = NSColor.systemYellow
@@ -267,10 +269,12 @@ class ScreenshotOverlayView: NSView {
     private var maskLayer: CAShapeLayer?
     private var selectionLayer: CAShapeLayer?
     private var controlPointLayers: [CAShapeLayer] = []
+    private var sizeLabelLayer: CATextLayer?
 
-    init(frame: CGRect, size: NSSize, force: Bool) {
+    init(frame: CGRect, size: NSSize, force: Bool, startEmpty: Bool = false) {
         self.size = size
         self.force = force
+        self.startEmpty = startEmpty
         super.init(frame: frame)
         wantsLayer = true
     }
@@ -281,23 +285,28 @@ class ScreenshotOverlayView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        selectionRect = NSRect(x: (self.frame.width - size.width) / 2, y: (self.frame.height - size.height) / 2, width: size.width, height: size.height)
-        if !force {
-            let savedArea = ud.object(forKey: "savedArea") as! [String: [String: CGFloat]]
-            if let name = self.window?.screen?.localizedName {
-                if let area = savedArea[name] {
-                    selectionRect = NSRect(x: area["x"]!, y: area["y"]!, width: area["width"]!, height: area["height"]!)
+        if startEmpty {
+            selectionRect = nil
+            SCContext.screenArea = nil
+        } else {
+            selectionRect = NSRect(x: (self.frame.width - size.width) / 2, y: (self.frame.height - size.height) / 2, width: size.width, height: size.height)
+            if !force {
+                let savedArea = ud.object(forKey: "savedArea") as! [String: [String: CGFloat]]
+                if let name = self.window?.screen?.localizedName {
+                    if let area = savedArea[name] {
+                        selectionRect = NSRect(x: area["x"]!, y: area["y"]!, width: area["width"]!, height: area["height"]!)
+                    }
                 }
             }
-        }
-        if self.window != nil {
-            areaWidth = Int(selectionRect!.width)
-            areaHeight = Int(selectionRect!.height)
-            SCContext.screenArea = selectionRect
+            if self.window != nil, let rect = selectionRect {
+                areaWidth = Int(rect.width)
+                areaHeight = Int(rect.height)
+                SCContext.screenArea = rect
+            }
         }
         updateMaskLayer()
         updateSelectionLayer()
-        setupControlPoints()
+        if !startEmpty { setupControlPoints() }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -308,11 +317,9 @@ class ScreenshotOverlayView: NSView {
      private func updateMaskLayer() {
         maskLayer?.removeFromSuperlayer()
 
-        guard let rect = selectionRect else { return }
-         
          let path = CGMutablePath()
          path.addRect(bounds)
-         path.addRect(rect)
+         if let rect = selectionRect { path.addRect(rect) }
 
          let mask = CAShapeLayer()
          mask.path = path
@@ -325,6 +332,7 @@ class ScreenshotOverlayView: NSView {
 
     private func updateSelectionLayer() {
         selectionLayer?.removeFromSuperlayer()
+        sizeLabelLayer?.removeFromSuperlayer()
         controlPointLayers.forEach{
            $0.removeFromSuperlayer()
         }
@@ -338,11 +346,25 @@ class ScreenshotOverlayView: NSView {
         shapeLayer.path = path
         shapeLayer.fillColor = NSColor.init(white: 1, alpha: 0.01).cgColor
         shapeLayer.strokeColor = NSColor.white.cgColor
-        shapeLayer.lineWidth = 4.0
-        shapeLayer.lineDashPattern = [4,4]
+        shapeLayer.lineWidth = 2.0
+        shapeLayer.lineDashPattern = nil
     
         self.layer?.addSublayer(shapeLayer)
         self.selectionLayer = shapeLayer
+    
+        let label = CATextLayer()
+        label.string = "\(Int(rect.width)) × \(Int(rect.height))"
+        label.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        label.fontSize = 12
+        label.foregroundColor = NSColor.white.cgColor
+        label.alignmentMode = .left
+        label.contentsScale = window?.backingScaleFactor ?? 2
+        let labelW: CGFloat = 120
+        let labelH: CGFloat = 18
+        let labelY = rect.maxY + 5 + labelH <= bounds.maxY ? rect.maxY + 5 : rect.minY - 5 - labelH
+        label.frame = NSRect(x: rect.minX, y: labelY, width: labelW, height: labelH)
+        self.layer?.addSublayer(label)
+        self.sizeLabelLayer = label
     
         setupControlPoints()
     }
@@ -499,16 +521,22 @@ class ScreenshotOverlayView: NSView {
         AppDelegate.shared.isResizing = false
         if let rect = selectionRect {
             SCContext.screenArea = rect
+            if rect.width > 1, rect.height > 1 {
+                onSelectionComplete?(rect)
+            }
         }
     }
 }
 
 class ScreenshotWindow: NSPanel {
-    // Optional hook used by the HDR area screenshot flow so its own panel closes on Esc too.
+    // Optional hooks used by the HDR area screenshot flow.
     var onEscape: (() -> Void)?
+    var onSelectionComplete: ((NSRect) -> Void)? {
+        didSet { (contentView as? ScreenshotOverlayView)?.onSelectionComplete = onSelectionComplete }
+    }
     
-    init(contentRect: NSRect, backing bufferingType: NSWindow.BackingStoreType, defer flag: Bool, size: NSSize, force: Bool = false) {
-        let overlayView = ScreenshotOverlayView(frame: contentRect, size:size, force: force)
+    init(contentRect: NSRect, backing bufferingType: NSWindow.BackingStoreType, defer flag: Bool, size: NSSize, force: Bool = false, startEmpty: Bool = false) {
+        let overlayView = ScreenshotOverlayView(frame: contentRect, size:size, force: force, startEmpty: startEmpty)
         super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel], backing: bufferingType, defer: flag)
         self.isOpaque = false
         self.hasShadow = false

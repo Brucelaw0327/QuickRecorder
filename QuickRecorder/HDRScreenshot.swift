@@ -10,8 +10,9 @@
 //
 //  Two modes:
 //    .fullScreen  - capture the first display directly (original behaviour)
-//    .area        - show QuickRecorder's area selector, crop the HDR frame to the
-//                   chosen rect, then run the same gain-map pipeline
+//    .area        - show QuickRecorder's area selector starting from an empty
+//                   selection; releasing the mouse captures the HDR frame, crops
+//                   it to the chosen rect, then runs the same gain-map pipeline
 //
 
 import Foundation
@@ -40,33 +41,6 @@ enum HDRShotError: LocalizedError {
         case .cliMissing:   return "HDR2gainmapCLI not found in app bundle".local
         case .conversionFailed(let s): return "HDR conversion failed: \(s)".local
         }
-    }
-}
-
-// Key-capable panel so Return/Esc reach SwiftUI's keyboard shortcuts.
-private class HDRPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-}
-
-// Small confirmation panel shown above the area-selection overlay.
-@available(macOS 26.0, *)
-struct HDRAreaPanel: View {
-    var onCapture: () -> Void
-    var onCancel: () -> Void
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Text("HDR Screenshot — Drag to select area".local)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            Button("Cancel".local) { onCancel() }
-                .keyboardShortcut(.cancelAction)
-            Button("Capture".local) { onCapture() }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-        }
-        .padding(14)
-        .frame(width: 430)
     }
 }
 
@@ -110,52 +84,28 @@ final class HDRScreenshot {
         let overlay = ScreenshotWindow(
             contentRect: screen.frame,
             backing: .buffered, defer: false,
-            size: NSSize(width: 600, height: 450), force: false
+            size: NSSize(width: 600, height: 450), force: false,
+            startEmpty: true
         )
         overlay.title = "HDR Area Shot".local
-        overlay.orderFrontRegardless()
-
-        let panelW: CGFloat = 430
-        let panelH: CGFloat = 56
-        let panelRect = NSRect(
-            x: (screen.frame.width - panelW) / 2 + screen.frame.minX,
-            y: screen.visibleFrame.minY + 80,
-            width: panelW, height: panelH
-        )
-        let panel = HDRPanel(contentRect: panelRect, styleMask: [.fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "HDR Area Shot".local
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.isReleasedWhenClosed = false
-        panel.collectionBehavior = [.canJoinAllSpaces]
-        panel.level = .screenSaver
-        panel.contentView = NSHostingView(rootView: HDRAreaPanel(
-            onCapture: { [weak self] in
-                guard let area = SCContext.screenArea else { return }
-                Self.dismiss(overlay: overlay, panel: panel)
-                guard let self = self else { return }
-                Task.detached {
-                    do {
-                        let url = try await self.captureHDR(area: area, display: scDisplay)
-                        await MainActor.run { SCContext.showPreview(path: url.path) }
-                    } catch {
-                        await MainActor.run { Self.alert(error.localizedDescription) }
-                    }
+        overlay.onEscape = { SCContext.screenArea = nil }
+        overlay.onSelectionComplete = { [weak self, weak overlay] area in
+            Self.cleanup(overlay: overlay)
+            guard let self = self else { return }
+            Task.detached {
+                do {
+                    let url = try await self.captureHDR(area: area, display: scDisplay)
+                    await MainActor.run { SCContext.showPreview(path: url.path) }
+                } catch {
+                    await MainActor.run { Self.alert(error.localizedDescription) }
                 }
-            },
-            onCancel: {
-                Self.dismiss(overlay: overlay, panel: panel)
             }
-        ))
-        panel.orderFront(self)
-        panel.makeKey()
+        }
+        overlay.orderFrontRegardless()
     }
 
-    private static func dismiss(overlay: NSWindow?, panel: NSWindow?) {
+    private static func cleanup(overlay: NSWindow?) {
         overlay?.close()
-        panel?.close()
         AppDelegate.shared.stopGlobalMouseMonitor()
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
