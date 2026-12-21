@@ -212,7 +212,6 @@ struct OptionsView: View {
     @AppStorage("recordWinSound") private var recordWinSound: Bool = true
     @AppStorage("background")     private var background: BackgroundType = .wallpaper
     @AppStorage("highRes")        private var highRes: Int = 2
-    @AppStorage("recordHDR")      private var recordHDR: Bool = false
     @AppStorage("micDevice")      private var micDevice: String = "default"
     @AppStorage("enableAEC")      private var enableAEC: Bool = false
     
@@ -279,19 +278,9 @@ struct OptionsView: View {
                 }.scaledToFit()
                 Divider().frame(height: 50)
                 VStack(alignment: .leading, spacing: isMacOS12 ? 10 : 2) {
-                    if #available(macOS 15, *) {
-                        Toggle(isOn: $recordHDR) {
-                            HStack(spacing:0){
-                                Image(systemName: "sparkles.square.filled.on.square")
-                                    .font(.subheadline)
-                                    .frame(width: isMacOS12 ? 20 : 16)
-                                Text("Record HDR")
-                                    .font(.subheadline)
-                            }
-                        }
-                        .fixedSize()
-                        .toggleStyle(.checkbox)
-                    }
+                    // HDR recording disabled: this machine's ScreenCaptureKit cannot create
+                    // a 10-bit HDR SCStream (CoreGraphics "The stream is nil"). HDR still
+                    // screenshots remain available; only video recording is affected.
                     Toggle(isOn: $showMouse) {
                         HStack(spacing: 0){
                             Image(systemName: "cursorarrow")

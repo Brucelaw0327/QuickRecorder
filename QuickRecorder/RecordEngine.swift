@@ -13,6 +13,80 @@ import AVFAudio
 import VideoToolbox
 import AECAudioStream
 
+// MARK: - Optional NVENC bridge (HDR and SDR recording)
+//
+// Self-contained and fails soft. If the NVIDIA driver bundle is missing, the
+// register symbol is absent, or a real session cannot be created for the
+// requested codec, the resolver returns nil and the caller keeps the original
+// software encoder path unchanged. No alerts, no state changes.
+//
+// Registration is asynchronous and VTCopyVideoEncoderList lags behind it, so
+// the decisive check is always "can VideoToolbox create a session with this
+// encoder ID" — not the register return value (-12908 even on success) and
+// not the encoder list.
+enum NVENC {
+    static let hevcID = "com.nvmtl.videoencoder.hevc.nvenc"
+    static let avcID = "com.nvmtl.videoencoder.avc.nvenc"
+
+    private static let lock = NSLock()
+    private static var registered = false
+
+    /// Called once at app launch on a background thread so the ~1s async
+    /// registration is already settled by the time a recording starts.
+    static func warmUp() {
+        DispatchQueue.global(qos: .utility).async { registerIfNeeded() }
+    }
+
+    /// The NVENC encoder ID for `codec`, or nil to fall back to software.
+    /// Probed at a fixed even size (1280x720) to answer the capability
+    /// question "can NVENC encode this codec at all"; NVENC rejects odd
+    /// dimensions (-12908), which would otherwise look like unavailability.
+    static func encoderID(for codec: CMVideoCodecType) -> String? {
+        registerIfNeeded()
+        let id = codec == kCMVideoCodecType_H264 ? avcID : hevcID
+        // Registration is asynchronous and measured to take ~1s before the
+        // encoder accepts sessions on this driver. Wait it out, then retry.
+        Thread.sleep(forTimeInterval: 1.2)
+        for _ in 0..<10 {
+            if canCreateSession(encoderID: id, codec: codec, width: 1280, height: 720) { return id }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return nil
+    }
+
+    /// Load every NVIDIA driver bundle once per process and call the exported
+    /// registration entry point. The -12908 return is ignored by design.
+    private static func registerIfNeeded() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !registered else { return }
+        registered = true
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: "/Library/GPUBundles") else { return }
+        for name in names where name.contains("NVMTLDriver") {
+            let path = "/Library/GPUBundles/\(name)/Contents/MacOS/libnvencvt.dylib"
+            guard let handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL),
+                  let symbol = dlsym(handle, "NVEncVT_Register") else { continue }
+            typealias Register = @convention(c) () -> Int32
+            _ = unsafeBitCast(symbol, to: Register.self)()
+        }
+    }
+
+    private static func canCreateSession(encoderID: String, codec: CMVideoCodecType,
+                                         width: Int32, height: Int32) -> Bool {
+        let spec = [kVTVideoEncoderSpecification_EncoderID as String: encoderID] as CFDictionary
+        var session: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: nil, width: max(1, width), height: max(1, height),
+            codecType: codec, encoderSpecification: spec,
+            imageBufferAttributes: nil, compressedDataAllocator: nil,
+            outputCallback: nil, refcon: nil, compressionSessionOut: &session)
+        guard status == noErr, let created = session else { return false }
+        VTCompressionSessionInvalidate(created)
+        return true
+    }
+}
+
 extension AppDelegate {
     @objc func prepRecord(type: String, screens: SCDisplay?, windows: [SCWindow]?, applications: [SCRunningApplication]?, fastStart: Bool = false) {
         switch type {
@@ -138,6 +212,16 @@ extension AppDelegate {
     }
 
     func record(filter: SCContentFilter, fastStart: Bool = true) async {
+        // HDR recording is permanently disabled on this build: ScreenCaptureKit cannot
+        // create a 10-bit HDR SCStream on this machine (CoreGraphics "The stream is nil"),
+        // while HDR still screenshots work fine. Force SDR so recording never hits the
+        // broken HDR path, even if the flag was left on by a stale preference or AppleScript.
+        if recordHDR {
+            recordHDR = false
+            ud.set(false, forKey: "recordHDR")
+            NSLog("[QuickRecorder] HDR recording disabled on this build; falling back to SDR")
+        }
+
         SCContext.timeOffset = CMTimeMake(value: 0, timescale: 0)
         SCContext.isPaused = false
         SCContext.isResume = false
@@ -256,6 +340,16 @@ extension AppDelegate {
                     conf.height = Int(conf.sourceRect.height) * (highRes == 2 ? Int(pointPixelScaleOld) : 1)
                 }
             }
+        }
+
+        // NVENC (the hardware encoder used for both HDR and SDR) rejects odd
+        // frame dimensions with -12908. Round the capture size down to even so
+        // the hardware path stays available. A one-pixel change in output size
+        // is imperceptible. Skipped when the user disabled NVENC, so the
+        // software path keeps the exact original dimensions.
+        if !audioOnly && !ud.bool(forKey: "disableNVENC") {
+            if !conf.width.isMultiple(of: 2) { conf.width = max(2, conf.width - 1) }
+            if !conf.height.isMultiple(of: 2) { conf.height = max(2, conf.height - 1) }
         }
         
         let encoderIsH265 = (encoder.rawValue == Encoder.h265.rawValue) || recordHDR
@@ -423,6 +517,21 @@ extension AppDelegate {
                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2] as [String : Any]
+        }
+
+        // Opt in to NVENC for both SDR and HDR when: the switch is on, both
+        // dimensions are even (NVENC rejects odd sizes with -12908), no alpha
+        // channel is requested (NVENC IDs have no alpha variant), and a real
+        // session can be created for the chosen codec. The codec matches the
+        // existing encoderIsH265 choice: H.264 -> AVC, HEVC -> HEVC. On any
+        // failure nvencID is nil and settings stay as they were — the original
+        // software encoder path, untouched.
+        if !ud.bool(forKey: "disableNVENC"),
+           conf.width.isMultiple(of: 2), conf.height.isMultiple(of: 2),
+           !(withAlpha && !recordHDR),
+           let nvencID = NVENC.encoderID(for: encoderIsH265 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264) {
+            videoSettings[AVVideoEncoderSpecificationKey] = [kVTVideoEncoderSpecification_EncoderID as String: nvencID]
+            print("[QuickRecorder] \(recordHDR ? "HDR" : "SDR"): using NVENC encoder \(nvencID)")
         }
         
         SCContext.vwInput = AVAssetWriterInput(mediaType: AVMediaType.video, outputSettings: videoSettings)
