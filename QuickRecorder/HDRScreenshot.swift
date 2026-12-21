@@ -111,6 +111,10 @@ final class HDRScreenshot {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
+        if let monitor = escGlobalMonitor {
+            NSEvent.removeMonitor(monitor)
+            escGlobalMonitor = nil
+        }
     }
 
     private static func alert(_ message: String) {

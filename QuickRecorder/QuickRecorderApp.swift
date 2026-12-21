@@ -25,6 +25,7 @@ let ud = UserDefaults.standard
 var statusBarItem: NSStatusItem!
 var mouseMonitor: Any?
 var keyMonitor: Any?
+var escGlobalMonitor: Any?
 var hideMousePointer = false
 var hideScreenMagnifier = false
 let updateTimer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()

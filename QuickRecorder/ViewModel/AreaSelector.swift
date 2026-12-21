@@ -213,6 +213,10 @@ struct AreaSelector: View {
                     NSEvent.removeMonitor(monitor)
                     keyMonitor = nil
                 }
+                if let monitor = escGlobalMonitor {
+                    NSEvent.removeMonitor(monitor)
+                    escGlobalMonitor = nil
+                }
                 appDelegate.stopGlobalMouseMonitor()
             }
         }))
@@ -546,8 +550,17 @@ class ScreenshotWindow: NSPanel {
         self.isReleasedWhenClosed = false
         self.contentView = overlayView
         
-        if keyMonitor != nil { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: NSEvent.EventTypeMask.keyDown, handler: myKeyDownEvent)
+        // Esc must work even when the hotkey fired while QuickRecorder was in the
+        // background. A local monitor only sees events delivered to this app, so also
+        // install a global monitor to catch Esc while another app has focus.
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: NSEvent.EventTypeMask.keyDown, handler: myKeyDownEvent)
+        }
+        if escGlobalMonitor == nil {
+            escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: NSEvent.EventTypeMask.keyDown) { event in
+                if event.keyCode == 53 && !event.isARepeat { self.cancelByEscape() }
+            }
+        }
     }
     
     required init?(coder: NSCoder) {
@@ -556,17 +569,25 @@ class ScreenshotWindow: NSPanel {
 
     func myKeyDownEvent(event: NSEvent) -> NSEvent? {
         if event.keyCode == 53 && !event.isARepeat {
-            self.close()
-            for w in NSApp.windows.filter({ $0.title == "Start Recording".local || $0.title == "HDR Area Shot".local }) { w.close() }
-            AppDelegate.shared.stopGlobalMouseMonitor()
-            if let monitor = keyMonitor {
-                NSEvent.removeMonitor(monitor)
-                keyMonitor = nil
-            }
-            onEscape?()
+            cancelByEscape()
             return nil
         }
         return event
+    }
+
+    func cancelByEscape() {
+        self.close()
+        for w in NSApp.windows.filter({ $0.title == "Start Recording".local || $0.title == "HDR Area Shot".local }) { w.close() }
+        AppDelegate.shared.stopGlobalMouseMonitor()
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+        if let monitor = escGlobalMonitor {
+            NSEvent.removeMonitor(monitor)
+            escGlobalMonitor = nil
+        }
+        onEscape?()
     }
 }
 
